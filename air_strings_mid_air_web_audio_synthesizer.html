@@ -1,0 +1,1852 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AIR STRINGS — Mid-Air Web Audio Synth</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Google MediaPipe Hands & Camera Utils (WebAssembly via CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <style>
+    :root {
+      --bg-studio: #07090f;
+      --accent: #f59e0b;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--bg-studio);
+      color: #f8fafc;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    .font-mono-tech {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Glassmorphic HUD panels */
+    .glass-panel {
+      background: rgba(11, 15, 25, 0.72);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+
+    .preset-card {
+      transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(15, 20, 34, 0.65);
+    }
+
+    .preset-card:hover {
+      background: rgba(24, 32, 52, 0.85);
+      transform: translateY(-2px);
+    }
+
+    .preset-card.active {
+      border-color: var(--accent);
+      background: rgba(24, 30, 48, 0.92);
+      box-shadow: 0 0 24px -6px var(--accent);
+    }
+
+    /* Subtle pulse for live audio indicator */
+    @keyframes pulse-ring {
+      0% { transform: scale(0.9); opacity: 0.9; }
+      70% { transform: scale(1.6); opacity: 0; }
+      100% { transform: scale(1.6); opacity: 0; }
+    }
+    .audio-pulse::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: 9999px;
+      background: currentColor;
+      animation: pulse-ring 1.8s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+
+    /* Hide scrollbar in mobile preset dock */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    canvas#stage {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body class="relative w-full h-full overflow-hidden">
+
+  <!-- Hidden Webcam Video Element for MediaPipe -->
+  <video id="webcamVideo" class="hidden" playsinline muted></video>
+
+  <!-- Main Full-Viewport Canvas 2D Stage -->
+  <canvas id="stage"></canvas>
+
+  <!-- Top Floating HUD Bar -->
+  <header class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <!-- Brand & Audio Status -->
+    <div class="glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-3 pointer-events-auto">
+      <div class="flex items-center gap-2.5">
+        <div id="audioDot" class="relative w-2.5 h-2.5 rounded-full bg-slate-500 text-emerald-400 transition-colors"></div>
+        <div>
+          <h1 class="text-sm sm:text-base font-bold tracking-wider text-white leading-none">AIR STRINGS</h1>
+          <p class="text-[10px] font-mono-tech text-slate-400 tracking-wide mt-0.5">ZERO-SAMPLE WEB AUDIO DSP</p>
+        </div>
+      </div>
+      <div class="hidden md:flex items-center gap-1.5 pl-3 border-l border-white/10">
+        <span id="dspBadge" class="text-[10px] font-mono-tech px-2 py-0.5 rounded-full bg-white/5 text-amber-300 border border-amber-400/20">
+          KARPLUS-STRONG 1983
+        </span>
+      </div>
+    </div>
+
+    <!-- Mode Switcher & Controls -->
+    <div class="glass-panel rounded-2xl p-1.5 flex items-center gap-1.5 pointer-events-auto">
+      <button id="btnModeCamera" class="px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all text-slate-300 hover:text-white hover:bg-white/5">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+        </svg>
+        <span class="hidden sm:inline">Camera (MediaPipe)</span>
+        <span class="sm:hidden">Cam</span>
+      </button>
+      <button id="btnModeMouse" class="px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all bg-white/15 text-white shadow-sm">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5" />
+        </svg>
+        <span class="hidden sm:inline">Mouse / Touch</span>
+        <span class="sm:hidden">Touch</span>
+      </button>
+      <button id="btnHelp" title="Controls & Gestures" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition-all">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Toast Notification Banner (Non-blocking, never alert()) -->
+  <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none opacity-0 transition-all duration-300 transform -translate-y-2">
+    <div class="glass-panel rounded-full px-4 py-2 text-xs font-medium text-slate-100 flex items-center gap-2 border border-white/15">
+      <span id="toastDot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+      <span id="toastMsg">Ready</span>
+    </div>
+  </div>
+
+  <!-- Contextual Quick Hint (Top-Center under header) -->
+  <div id="hintPill" class="fixed top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden md:block">
+    <div class="px-3.5 py-1 rounded-full bg-black/40 border border-white/10 text-[11px] text-slate-300 backdrop-blur-md">
+      <span id="hintText">Drag glowing anchors to stretch pitch &bull; Flick cursor rapidly across the string to pluck</span>
+    </div>
+  </div>
+
+  <!-- Bottom Floating Dock: Presets + Telemetry + Context Toggles -->
+  <footer class="fixed bottom-3 left-3 right-3 z-20 flex flex-col gap-2 pointer-events-none">
+
+    <!-- Telemetry & Context Controls Row -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
+      <!-- Live Pitch, Velocity & Mini Oscilloscope -->
+      <div class="glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-3 sm:gap-4">
+        <div class="flex flex-col">
+          <span class="text-[9px] font-mono-tech uppercase tracking-wider text-slate-400">Pitch</span>
+          <div class="flex items-baseline gap-1.5">
+            <span id="hudNote" class="text-base sm:text-lg font-bold font-mono-tech text-white">--</span>
+            <span id="hudFreq" class="text-[10px] font-mono-tech text-slate-400">0.0 Hz</span>
+          </div>
+        </div>
+
+        <div class="h-7 w-px bg-white/10"></div>
+
+        <div class="flex flex-col w-20 sm:w-24">
+          <div class="flex justify-between text-[9px] font-mono-tech uppercase text-slate-400">
+            <span>Flick</span>
+            <span id="hudVelText">0%</span>
+          </div>
+          <div class="w-full h-1.5 bg-white/10 rounded-full overflow-hidden mt-1.5">
+            <div id="hudVelBar" class="h-full w-0 rounded-full transition-all duration-75 bg-amber-400"></div>
+          </div>
+        </div>
+
+        <div class="hidden sm:block h-7 w-px bg-white/10"></div>
+
+        <!-- Mini Real-Time Oscilloscope -->
+        <canvas id="scopeCanvas" width="110" height="30" class="hidden sm:block rounded-lg bg-black/40 border border-white/10"></canvas>
+      </div>
+
+      <!-- Context-Sensitive Preset Controls (Groove / Tanpura / Sustain) -->
+      <div id="contextControls" class="flex items-center gap-2">
+        <!-- FA FA FA 125 BPM Groove Toggle -->
+        <button id="btnGroove" class="hidden glass-panel rounded-2xl px-3.5 py-2 text-xs font-semibold flex items-center gap-2 text-slate-200 hover:text-white border border-lime-400/30 transition-all">
+          <span id="grooveLed" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span>125 BPM Groove</span>
+        </button>
+
+        <!-- Swades C#–G# Tanpura Drone Toggle -->
+        <button id="btnDrone" class="hidden glass-panel rounded-2xl px-3.5 py-2 text-xs font-semibold flex items-center gap-2 text-slate-200 hover:text-white border border-orange-400/30 transition-all">
+          <span id="droneLed" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span>C♯–G♯ Tanpura Drone</span>
+        </button>
+
+        <!-- Quick Strum Button for accessibility / testing -->
+        <button id="btnQuickPluck" class="glass-panel rounded-2xl px-3.5 py-2 text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 transition-all active:scale-95">
+          Pluck String
+        </button>
+      </div>
+    </div>
+
+    <!-- 4 Musical Preset Cards -->
+    <div class="glass-panel rounded-2xl p-2 pointer-events-auto">
+      <div id="presetDock" class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        <!-- Preset 0: Hotel California -->
+        <button data-preset="hotel" class="preset-card active rounded-xl p-2.5 text-left flex flex-col justify-between">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs sm:text-sm font-semibold text-white truncate">Hotel California</span>
+            <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+          </div>
+          <div class="mt-1 flex items-center justify-between gap-1">
+            <span class="text-[10px] font-mono-tech text-amber-300/90 truncate">12-String Chorus</span>
+            <span class="text-[9px] font-mono-tech text-slate-400 hidden sm:inline">B Min</span>
+          </div>
+        </button>
+
+        <!-- Preset 1: Unnale Unnale -->
+        <button data-preset="unnale" class="preset-card rounded-xl p-2.5 text-left flex flex-col justify-between">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs sm:text-sm font-semibold text-white truncate">Unnale Unnale</span>
+            <span class="w-2 h-2 rounded-full bg-cyan-400 shrink-0"></span>
+          </div>
+          <div class="mt-1 flex items-center justify-between gap-1">
+            <span class="text-[10px] font-mono-tech text-cyan-300/90 truncate">Bowed Strings</span>
+            <span class="text-[9px] font-mono-tech text-slate-400 hidden sm:inline">Kalyani</span>
+          </div>
+        </button>
+
+        <!-- Preset 2: FA FA FA -->
+        <button data-preset="fafafa" class="preset-card rounded-xl p-2.5 text-left flex flex-col justify-between">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs sm:text-sm font-semibold text-white truncate">FA FA FA</span>
+            <span class="w-2 h-2 rounded-full bg-lime-400 shrink-0"></span>
+          </div>
+          <div class="mt-1 flex items-center justify-between gap-1">
+            <span class="text-[10px] font-mono-tech text-lime-300/90 truncate">125 BPM Sub-Funk</span>
+            <span class="text-[9px] font-mono-tech text-slate-400 hidden sm:inline">E1 Bass</span>
+          </div>
+        </button>
+
+        <!-- Preset 3: Swades -->
+        <button data-preset="swades" class="preset-card rounded-xl p-2.5 text-left flex flex-col justify-between">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs sm:text-sm font-semibold text-white truncate">Swades</span>
+            <span class="w-2 h-2 rounded-full bg-orange-500 shrink-0"></span>
+          </div>
+          <div class="mt-1 flex items-center justify-between gap-1">
+            <span class="text-[10px] font-mono-tech text-orange-300/90 truncate">Sa–Pa + Shehnai</span>
+            <span class="text-[9px] font-mono-tech text-slate-400 hidden sm:inline">C♯ Meend</span>
+          </div>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Onboarding Overlay (Satisfies Web Audio Autoplay Policy) -->
+  <div id="onboardingOverlay" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#07090f]/85 backdrop-blur-xl transition-opacity duration-500">
+    <div class="glass-panel rounded-3xl max-w-lg w-full p-6 sm:p-8 text-center border border-white/15">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-400/25 text-amber-300 text-[11px] font-mono-tech mb-4">
+        <span>PURE WEB AUDIO DSP</span>
+        <span>&bull;</span>
+        <span>ZERO SAMPLES</span>
+      </div>
+      <h2 class="text-3xl sm:text-4xl font-bold tracking-tight text-white">AIR STRINGS</h2>
+      <p class="mt-3 text-sm text-slate-300 leading-relaxed">
+        Play glowing physical strings in mid-air. Powered by 1983 Karplus-Strong synthesis, Google MediaPipe Hands, and custom DSP across Western rock &amp; Indian film music.
+      </p>
+
+      <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <button id="startCameraBtn" class="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all active:scale-95">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          Start with Camera
+        </button>
+        <button id="startMouseBtn" class="w-full py-3.5 px-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all active:scale-95">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5" />
+          </svg>
+          Start with Mouse / Touch
+        </button>
+      </div>
+
+      <div class="mt-6 pt-5 border-t border-white/10 grid grid-cols-2 gap-3 text-left text-[11px] text-slate-400">
+        <div>
+          <strong class="text-slate-200 block mb-0.5">Camera (MediaPipe)</strong>
+          Pinch thumb + index on both hands to stretch the string. Flick across to pluck.
+        </div>
+        <div>
+          <strong class="text-slate-200 block mb-0.5">Mouse / Touch</strong>
+          Drag glowing end-anchors to tune length. Flick across the string to pluck &amp; spark.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help Modal -->
+  <div id="helpModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 bg-black/70 backdrop-blur-md">
+    <div class="glass-panel rounded-3xl max-w-md w-full p-6 border border-white/15">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="text-lg font-bold text-white">How to Play Air Strings</h3>
+        <button id="closeHelpBtn" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200">&times;</button>
+      </div>
+      <ul class="space-y-3 text-xs text-slate-300 leading-relaxed">
+        <li><strong class="text-amber-300">Two-Hand Pinch (Camera):</strong> Pinch thumb &amp; index on both hands to stretch the virtual string in mid-air. Shorter string = higher pitch; longer string = deeper pitch.</li>
+        <li><strong class="text-cyan-300">Flick Velocity Physics:</strong> Flicking faster across the string increases volume, opens the low-pass filter brightness, amplifies standing-wave vibration, and fires hotter spark bursts.</li>
+        <li><strong class="text-lime-300">Mouse / Touch Mode:</strong> Drag either glowing endpoint to stretch/tune the string, or swipe rapidly across the string to pluck it. In <em>Swades</em> &amp; <em>Unnale</em>, hold &amp; slide along the string for continuous <em>Meend</em> glide or bowing.</li>
+        <li><strong class="text-orange-300">4 DSP Engines:</strong> Switch presets anytime at the bottom dock. Try toggling the <strong>125 BPM Groove</strong> in FA FA FA or the <strong>C♯–G♯ Tanpura Drone</strong> in Swades.</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * AIR STRINGS — Complete Single-File Web Audio + Canvas 2D + MediaPipe Engine
+     * Zero external audio samples. 100% procedural DSP synthesis.
+     * ============================================================================
+     */
+
+    // ----------------------------------------------------------------------------
+    // 1. MUSICAL PRESETS & SCALE DEFINITIONS
+    // ----------------------------------------------------------------------------
+    const NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+
+    function midiToFreq(midi) {
+      return 440 * Math.pow(2, (midi - 69) / 12);
+    }
+
+    function freqToNoteName(freq) {
+      if (!freq || freq < 16) return '--';
+      const midi = Math.round(69 + 12 * Math.log2(freq / 440));
+      const note = NOTE_NAMES[((midi % 12) + 12) % 12];
+      const octave = Math.floor(midi / 12) - 1;
+      return `${note}${octave}`;
+    }
+
+    const PRESETS = {
+      hotel: {
+        id: 'hotel',
+        name: 'Hotel California',
+        subtitle: '12-String Chorus',
+        dspBadge: '12-STR KARPLUS + CHORUS',
+        // B Harmonic Minor arpeggio/melodic intervals (B2 to F#4)
+        scaleMidi: [47, 49, 50, 52, 54, 55, 58, 59, 61, 62, 64, 66],
+        continuousPitch: false,
+        colors: {
+          accent: '#f59e0b',
+          stringCore: '#fef3c7',
+          stringGlow: '#f59e0b',
+          sparkA: '#fbbf24',
+          sparkB: '#ec4899',
+          hand: '#fbbf24'
+        }
+      },
+      unnale: {
+        id: 'unnale',
+        name: 'Unnale Unnale',
+        subtitle: 'Bowed Strings',
+        dspBadge: 'BOWED RESONATOR + HALL',
+        // Kalyani / Expressive Indian Film melodic scale (C4 to E5)
+        scaleMidi: [60, 62, 64, 66, 67, 69, 71, 72, 74, 76],
+        continuousPitch: true,
+        colors: {
+          accent: '#06b6d4',
+          stringCore: '#e0f2fe',
+          stringGlow: '#06b6d4',
+          sparkA: '#38bdf8',
+          sparkB: '#a855f7',
+          hand: '#38bdf8'
+        }
+      },
+      fafafa: {
+        id: 'fafafa',
+        name: 'FA FA FA',
+        subtitle: '125 BPM Sub-Funk',
+        dspBadge: 'SUB-FUNK KS + AUTO-WAH',
+        // Minor funk bass pentatonic (E1 to E3)
+        scaleMidi: [28, 31, 33, 35, 38, 40, 43, 45, 47, 50, 52],
+        continuousPitch: false,
+        colors: {
+          accent: '#84cc16',
+          stringCore: '#ecfccb',
+          stringGlow: '#84cc16',
+          sparkA: '#a3e635',
+          sparkB: '#f43f5e',
+          hand: '#a3e635'
+        }
+      },
+      swades: {
+        id: 'swades',
+        name: 'Swades',
+        subtitle: 'Sa–Pa + Shehnai',
+        dspBadge: 'DOUBLE-REED FORMANTS + MEEND',
+        // Hindustani Raga (C#4 Sa to C#5 Sa' + lower G#3 Pa)
+        scaleMidi: [56, 61, 63, 65, 66, 68, 70, 72, 73, 75, 77],
+        continuousPitch: true,
+        colors: {
+          accent: '#ea580c',
+          stringCore: '#fef3c7',
+          stringGlow: '#f97316',
+          sparkA: '#f59e0b',
+          sparkB: '#fef3c7',
+          hand: '#fb923c'
+        }
+      }
+    };
+
+    // ----------------------------------------------------------------------------
+    // 2. INLINE AUDIOWORKLET: 1983 KARPLUS-STRONG POLYPHONIC STRING SYNTH
+    // ----------------------------------------------------------------------------
+    const KARPLUS_WORKLET_CODE = `
+      class KarplusStrongProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.sampleRate = sampleRate;
+          this.maxVoices = 8;
+          this.voices = [];
+          for (let i = 0; i < this.maxVoices; i++) {
+            this.voices.push({
+              active: false,
+              buf: new Float32Array(4096),
+              size: 4096,
+              idx: 0,
+              delayLen: 100,
+              frac: 0,
+              lastOut: 0,
+              damping: 0.994,
+              brightness: 0.5,
+              gain: 0.5,
+              age: 0,
+              maxAge: sampleRate * 4
+            });
+          }
+
+          this.port.onmessage = (e) => {
+            const msg = e.data;
+            if (msg.type === 'pluck') {
+              this.triggerVoice(msg.freq, msg.velocity, msg.brightness, msg.damping, msg.gain);
+            }
+          };
+        }
+
+        triggerVoice(freq, velocity, brightness, damping, gain) {
+          // Find inactive or oldest voice
+          let v = this.voices.find(vo => !vo.active);
+          if (!v) {
+            v = this.voices.reduce((oldest, curr) => curr.age > oldest.age ? curr : oldest, this.voices[0]);
+          }
+
+          const clampedFreq = Math.max(24, Math.min(2400, freq));
+          const exactDelay = this.sampleRate / clampedFreq;
+          const intDelay = Math.floor(exactDelay);
+          v.delayLen = Math.min(v.size - 2, Math.max(4, intDelay));
+          v.frac = exactDelay - intDelay;
+          v.idx = 0;
+          v.lastOut = 0;
+          v.damping = damping || 0.994;
+          v.brightness = Math.max(0.05, Math.min(0.95, brightness || 0.5));
+          v.gain = Math.max(0.05, Math.min(1.0, (gain || 0.6) * velocity));
+          v.age = 0;
+          v.maxAge = Math.floor(this.sampleRate * 4.5);
+          v.active = true;
+
+          // Excite delay line with velocity-shaped filtered noise burst
+          let prevNoise = 0;
+          const lp = 0.25 + v.brightness * 0.7;
+          for (let i = 0; i < v.delayLen; i++) {
+            const white = (Math.random() * 2 - 1);
+            prevNoise = prevNoise + lp * (white - prevNoise);
+            v.buf[i] = prevNoise * v.gain;
+          }
+          // Remove DC offset from excitation
+          let mean = 0;
+          for (let i = 0; i < v.delayLen; i++) mean += v.buf[i];
+          mean /= v.delayLen;
+          for (let i = 0; i < v.delayLen; i++) v.buf[i] -= mean;
+        }
+
+        process(inputs, outputs) {
+          const outL = outputs[0][0];
+          const outR = outputs[0][1] || outL;
+          const len = outL.length;
+
+          for (let i = 0; i < len; i++) {
+            let sum = 0;
+            for (let j = 0; j < this.maxVoices; j++) {
+              const v = this.voices[j];
+              if (!v.active) continue;
+
+              const readIdx = v.idx;
+              const nextIdx = (readIdx + 1) % v.delayLen;
+
+              // Fractional delay linear interpolation for accurate tuning
+              const sample = v.buf[readIdx] * (1 - v.frac) + v.buf[nextIdx] * v.frac;
+
+              // Karplus-Strong low-pass loop filter controlled by brightness
+              const b = 0.15 + v.brightness * 0.7;
+              const filtered = (sample * b + v.lastOut * (1 - b)) * v.damping;
+              v.lastOut = filtered;
+              v.buf[readIdx] = filtered;
+
+              v.idx = nextIdx;
+              v.age++;
+
+              sum += sample;
+
+              if (v.age > v.maxAge || (v.age > 2000 && Math.abs(sample) < 0.00005)) {
+                v.active = false;
+              }
+            }
+
+            // Soft clip protection
+            const clipped = Math.tanh(sum * 0.85);
+            outL[i] = clipped;
+            if (outR !== outL) outR[i] = clipped;
+          }
+          return true;
+        }
+      }
+      registerProcessor('karplus-strong-processor', KarplusStrongProcessor);
+    `;
+
+    // ----------------------------------------------------------------------------
+    // 3. PURE WEB AUDIO DSP ENGINE (ZERO SAMPLES)
+    // ----------------------------------------------------------------------------
+    class AirStringsAudioEngine {
+      constructor() {
+        this.ctx = null;
+        this.ready = false;
+        this.workletNode = null;
+        this.useFallbackKS = false;
+
+        // Master Bus
+        this.masterGain = null;
+        this.limiter = null;
+        this.analyser = null;
+        this.reverbSend = null;
+        this.reverbConvolver = null;
+        this.delayNodeL = null;
+        this.delayNodeR = null;
+
+        // Preset-specific DSP chains
+        this.chorusInput = null;
+        this.chorusWet = null;
+        this.bassInput = null;
+        this.bassFilter = null;
+
+        // Continuous Bowed String Voice (Unnale Unnale)
+        this.bowedVoice = null;
+
+        // Continuous Shehnai Voice (Swades)
+        this.shehnaiVoice = null;
+
+        // Tanpura Drone (Swades: C#2, C#3, G#3)
+        this.droneActive = false;
+        this.droneNodes = [];
+        this.droneGain = null;
+
+        // 125 BPM Sub-Funk Groove (FA FA FA)
+        this.grooveActive = false;
+        this.grooveTimer = null;
+        this.grooveStep = 0;
+      }
+
+      async init() {
+        if (this.ready) {
+          if (this.ctx.state === 'suspended') await this.ctx.resume();
+          return;
+        }
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.ctx = new AudioCtx();
+        if (this.ctx.state === 'suspended') await this.ctx.resume();
+
+        // Master Limiter & Analyser
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 0.85;
+
+        this.limiter = this.ctx.createDynamicsCompressor();
+        this.limiter.threshold.value = -6;
+        this.limiter.knee.value = 12;
+        this.limiter.ratio.value = 8;
+        this.limiter.attack.value = 0.003;
+        this.limiter.release.value = 0.15;
+
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 256;
+
+        this.masterGain.connect(this.limiter);
+        this.limiter.connect(this.analyser);
+        this.analyser.connect(this.ctx.destination);
+
+        // Procedural Algorithmic Stereo Reverb (Zero external files)
+        this.reverbConvolver = this.ctx.createConvolver();
+        this.reverbConvolver.buffer = this.createProceduralImpulse(2.6, 2.8);
+        this.reverbSend = this.ctx.createGain();
+        this.reverbSend.gain.value = 0.35;
+        this.reverbSend.connect(this.reverbConvolver);
+        this.reverbConvolver.connect(this.masterGain);
+
+        // Subtle Stereo Delay
+        this.delaySend = this.ctx.createGain();
+        this.delaySend.gain.value = 0.18;
+        const delayL = this.ctx.createDelay(1.0);
+        const delayR = this.ctx.createDelay(1.0);
+        delayL.delayTime.value = 0.24;
+        delayR.delayTime.value = 0.36;
+        const fbL = this.ctx.createGain();
+        const fbR = this.ctx.createGain();
+        fbL.gain.value = 0.28;
+        fbR.gain.value = 0.28;
+        const delayLP = this.ctx.createBiquadFilter();
+        delayLP.type = 'lowpass';
+        delayLP.frequency.value = 2600;
+
+        this.delaySend.connect(delayLP);
+        delayLP.connect(delayL);
+        delayLP.connect(delayR);
+        delayL.connect(fbL);
+        fbL.connect(delayR);
+        delayR.connect(fbR);
+        fbR.connect(delayL);
+        delayL.connect(this.masterGain);
+        delayR.connect(this.masterGain);
+
+        // Load Karplus-Strong AudioWorklet via Blob URL
+        try {
+          if (this.ctx.audioWorklet) {
+            const blob = new Blob([KARPLUS_WORKLET_CODE], { type: 'application/javascript' });
+            const url = URL.createObjectURL(blob);
+            await this.ctx.audioWorklet.addModule(url);
+            URL.revokeObjectURL(url);
+            this.workletNode = new AudioWorkletNode(this.ctx, 'karplus-strong-processor', {
+              numberOfOutputs: 1,
+              outputChannelCount: [2]
+            });
+          } else {
+            this.useFallbackKS = true;
+          }
+        } catch (err) {
+          console.warn('AudioWorklet fallback enabled:', err);
+          this.useFallbackKS = true;
+        }
+
+        // Build 12-String Stereo Chorus Bus (Hotel California)
+        this.chorusInput = this.ctx.createGain();
+        const chorusDelayL = this.ctx.createDelay(0.05);
+        const chorusDelayR = this.ctx.createDelay(0.05);
+        chorusDelayL.delayTime.value = 0.015;
+        chorusDelayR.delayTime.value = 0.021;
+
+        const lfoL = this.ctx.createOscillator();
+        const lfoR = this.ctx.createOscillator();
+        lfoL.frequency.value = 0.65;
+        lfoR.frequency.value = 0.82;
+        const lfoGainL = this.ctx.createGain();
+        const lfoGainR = this.ctx.createGain();
+        lfoGainL.gain.value = 0.0035;
+        lfoGainR.gain.value = 0.004;
+        lfoL.connect(lfoGainL).connect(chorusDelayL.delayTime);
+        lfoR.connect(lfoGainR).connect(chorusDelayR.delayTime);
+        lfoL.start();
+        lfoR.start();
+
+        this.chorusWet = this.ctx.createGain();
+        this.chorusWet.gain.value = 0.45;
+        this.chorusInput.connect(chorusDelayL).connect(this.chorusWet);
+        this.chorusInput.connect(chorusDelayR).connect(this.chorusWet);
+        this.chorusWet.connect(this.masterGain);
+        this.chorusWet.connect(this.reverbSend);
+
+        if (this.workletNode) {
+          // Route Karplus-Strong to dry master, chorus, reverb, and delay
+          this.workletNode.connect(this.masterGain);
+          this.workletNode.connect(this.chorusInput);
+          this.workletNode.connect(this.reverbSend);
+          this.workletNode.connect(this.delaySend);
+        }
+
+        // Initialize Continuous Bowed String Voice (Unnale Unnale)
+        this.initBowedVoice();
+
+        // Initialize Continuous Double-Reed Shehnai Voice (Swades)
+        this.initShehnaiVoice();
+
+        // Initialize Tanpura Drone (Swades)
+        this.initTanpuraDrone();
+
+        this.ready = true;
+      }
+
+      createProceduralImpulse(duration, decay) {
+        const rate = this.ctx.sampleRate;
+        const length = Math.floor(rate * duration);
+        const impulse = this.ctx.createBuffer(2, length, rate);
+        for (let ch = 0; ch < 2; ch++) {
+          const data = impulse.getChannelData(ch);
+          let lp = 0;
+          for (let i = 0; i < length; i++) {
+            const env = Math.pow(1 - i / length, decay);
+            const noise = (Math.random() * 2 - 1);
+            lp = lp + 0.35 * (noise - lp); // Warm hall damping
+            data[i] = lp * env;
+          }
+        }
+        return impulse;
+      }
+
+      initBowedVoice() {
+        const osc1 = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        osc1.type = 'sawtooth';
+        osc2.type = 'triangle';
+        osc1.frequency.value = 261.63;
+        osc2.frequency.value = 261.63 * 1.003;
+
+        // Natural expressiveness vibrato LFO
+        const vib = this.ctx.createOscillator();
+        vib.frequency.value = 5.4;
+        const vibGain = this.ctx.createGain();
+        vibGain.gain.value = 3.2;
+        vib.connect(vibGain);
+        vibGain.connect(osc1.frequency);
+        vibGain.connect(osc2.frequency);
+
+        const bodyFilter = this.ctx.createBiquadFilter();
+        bodyFilter.type = 'lowpass';
+        bodyFilter.frequency.value = 1400;
+        bodyFilter.Q.value = 1.8;
+
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0;
+
+        osc1.connect(bodyFilter);
+        osc2.connect(bodyFilter);
+        bodyFilter.connect(gain);
+        gain.connect(this.masterGain);
+        gain.connect(this.reverbSend);
+
+        osc1.start();
+        osc2.start();
+        vib.start();
+
+        this.bowedVoice = { osc1, osc2, bodyFilter, gain };
+      }
+
+      initShehnaiVoice() {
+        // Double-reed buzzing excitation: detuned sawtooth + narrow pulse feel
+        const osc1 = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        osc1.type = 'sawtooth';
+        osc2.type = 'square';
+        osc1.frequency.value = 277.18; // C#4 Sa
+        osc2.frequency.value = 277.18 * 1.002;
+
+        // Gentle expressive gamaka/vibrato
+        const vib = this.ctx.createOscillator();
+        vib.frequency.value = 6.1;
+        const vibGain = this.ctx.createGain();
+        vibGain.gain.value = 4.0;
+        vib.connect(vibGain);
+        vibGain.connect(osc1.frequency);
+        vibGain.connect(osc2.frequency);
+
+        const reedMix = this.ctx.createGain();
+        reedMix.gain.value = 0.5;
+        osc1.connect(reedMix);
+        osc2.connect(reedMix);
+
+        // Parallel Nasal Formant Bandpass Filters (~800Hz, ~1600Hz, ~2800Hz)
+        const formants = [
+          { freq: 820, q: 4.5, gain: 0.9 },
+          { freq: 1620, q: 5.5, gain: 0.75 },
+          { freq: 2800, q: 6.0, gain: 0.55 }
+        ];
+        const formantSum = this.ctx.createGain();
+        formantSum.gain.value = 0;
+
+        formants.forEach(f => {
+          const bp = this.ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = f.freq;
+          bp.Q.value = f.q;
+          const fg = this.ctx.createGain();
+          fg.gain.value = f.gain;
+          reedMix.connect(bp).connect(fg).connect(formantSum);
+        });
+
+        formantSum.connect(this.masterGain);
+        formantSum.connect(this.reverbSend);
+        formantSum.connect(this.delaySend);
+
+        osc1.start();
+        osc2.start();
+        vib.start();
+
+        this.shehnaiVoice = { osc1, osc2, gain: formantSum };
+      }
+
+      initTanpuraDrone() {
+        // C#–G# Sa–Pa Tanpura Drone (69.30 Hz C#2, 138.59 Hz C#3, 207.65 Hz G#3)
+        this.droneGain = this.ctx.createGain();
+        this.droneGain.gain.value = 0;
+
+        const jawariFilter = this.ctx.createBiquadFilter();
+        jawariFilter.type = 'bandpass';
+        jawariFilter.frequency.value = 520;
+        jawariFilter.Q.value = 1.6;
+
+        // Slow jawari harmonic sweep LFO
+        const lfo = this.ctx.createOscillator();
+        lfo.frequency.value = 0.14;
+        const lfoDepth = this.ctx.createGain();
+        lfoDepth.gain.value = 340;
+        lfo.connect(lfoDepth).connect(jawariFilter.frequency);
+        lfo.start();
+
+        const freqs = [69.30, 138.59, 139.05, 207.65, 277.18];
+        freqs.forEach((f, idx) => {
+          const osc = this.ctx.createOscillator();
+          osc.type = idx % 2 === 0 ? 'sawtooth' : 'triangle';
+          osc.frequency.value = f;
+          const g = this.ctx.createGain();
+          g.gain.value = idx === 0 ? 0.22 : 0.12;
+          osc.connect(g).connect(jawariFilter);
+          osc.start();
+          this.droneNodes.push(osc);
+        });
+
+        jawariFilter.connect(this.droneGain);
+        this.droneGain.connect(this.masterGain);
+        this.droneGain.connect(this.reverbSend);
+      }
+
+      setDrone(enabled) {
+        if (!this.ready) return;
+        this.droneActive = enabled;
+        const now = this.ctx.currentTime;
+        this.droneGain.gain.cancelScheduledValues(now);
+        this.droneGain.gain.setTargetAtTime(enabled ? 0.34 : 0.0, now, 0.35);
+      }
+
+      setGroove(enabled) {
+        if (!this.ready) return;
+        this.grooveActive = enabled;
+        if (this.grooveTimer) {
+          clearInterval(this.grooveTimer);
+          this.grooveTimer = null;
+        }
+        if (enabled) {
+          this.grooveStep = 0;
+          // 125 BPM 16th-note step = 120 ms
+          const stepMs = (60 / 125 / 4) * 1000;
+          this.playGrooveStep();
+          this.grooveTimer = setInterval(() => this.playGrooveStep(), stepMs);
+        }
+      }
+
+      playGrooveStep() {
+        if (!this.ready || !this.grooveActive) return;
+        const now = this.ctx.currentTime;
+        const step = this.grooveStep % 16;
+
+        // Synthesized Funk Kick (steps 0, 6, 8, 14)
+        if (step === 0 || step === 6 || step === 8 || step === 14) {
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.frequency.setValueAtTime(135, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+          g.gain.setValueAtTime(step === 0 || step === 8 ? 0.45 : 0.25, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+          osc.connect(g).connect(this.masterGain);
+          osc.start(now);
+          osc.stop(now + 0.15);
+        }
+
+        // Synthesized Crisp Noise Hi-Hat (every 2 steps, accented on off-beats)
+        if (step % 2 === 0 || step === 15) {
+          const bufLen = Math.floor(this.ctx.sampleRate * 0.045);
+          const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.25));
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          const hp = this.ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.value = 7200;
+          const g = this.ctx.createGain();
+          g.gain.value = (step % 4 === 2) ? 0.18 : 0.08;
+          src.connect(hp).connect(g).connect(this.masterGain);
+          src.start(now);
+        }
+
+        // Muted Funk Snare/Clap on 4 & 12
+        if (step === 4 || step === 12) {
+          const bufLen = Math.floor(this.ctx.sampleRate * 0.11);
+          const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.3));
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          const bp = this.ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 1800;
+          const g = this.ctx.createGain();
+          g.gain.value = 0.22;
+          src.connect(bp).connect(g).connect(this.masterGain);
+          src.start(now);
+        }
+
+        this.grooveStep++;
+      }
+
+      // Fallback plucked voice if AudioWorklet is unavailable
+      triggerFallbackPluck(freq, velocity, brightness, gainVal) {
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.value = freq;
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(400 + brightness * 4200, now);
+        lp.frequency.exponentialRampToValueAtTime(220, now + 0.9);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(gainVal * velocity * 0.5, now + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 1.4);
+        osc.connect(lp).connect(g).connect(this.masterGain);
+        g.connect(this.reverbSend);
+        osc.start(now);
+        osc.stop(now + 1.5);
+      }
+
+      pluckKS(freq, velocity, brightness, damping, gainVal) {
+        if (!this.ready) return;
+        if (this.workletNode && !this.useFallbackKS) {
+          this.workletNode.port.postMessage({
+            type: 'pluck',
+            freq,
+            velocity,
+            brightness,
+            damping,
+            gain: gainVal
+          });
+        } else {
+          this.triggerFallbackPluck(freq, velocity, brightness, gainVal);
+        }
+      }
+
+      /**
+       * Main Preset-Aware Pluck / Excite Trigger
+       * @param {string} presetId - hotel | unnale | fafafa | swades
+       * @param {number} freq - Hz
+       * @param {number} velocity - 0.15 to 1.0
+       */
+      triggerNote(presetId, freq, velocity) {
+        if (!this.ready) return;
+        const now = this.ctx.currentTime;
+        const vel = Math.max(0.18, Math.min(1.0, velocity));
+        const brightness = Math.min(0.95, 0.25 + vel * 0.7);
+
+        if (presetId === 'hotel') {
+          // 12-String Chorus: Fundamental + detuned octave/shimmer course
+          this.chorusWet.gain.setTargetAtTime(0.52, now, 0.05);
+          this.reverbSend.gain.setTargetAtTime(0.36, now, 0.05);
+          this.pluckKS(freq, vel, brightness, 0.9955, 0.65);
+          // 12-string upper octave shimmer (or slight detune for high strings)
+          const pairFreq = freq < 260 ? freq * 2.002 : freq * 1.0045;
+          setTimeout(() => {
+            this.pluckKS(pairFreq, vel * 0.75, Math.min(0.95, brightness + 0.15), 0.994, 0.42);
+          }, 14);
+        }
+        else if (presetId === 'unnale') {
+          // Bowed Strings: Soft KS harmonic + swelling bowed synth resonator
+          this.chorusWet.gain.setTargetAtTime(0.25, now, 0.05);
+          this.reverbSend.gain.setTargetAtTime(0.55, now, 0.05);
+          this.pluckKS(freq, vel * 0.45, 0.35, 0.993, 0.35);
+
+          const bv = this.bowedVoice;
+          bv.osc1.frequency.setTargetAtTime(freq, now, 0.045);
+          bv.osc2.frequency.setTargetAtTime(freq * 1.004, now, 0.045);
+          bv.bodyFilter.frequency.setTargetAtTime(700 + vel * 2200, now, 0.08);
+          bv.gain.gain.cancelScheduledValues(now);
+          bv.gain.gain.setTargetAtTime(0.22 * vel, now, 0.14);
+          bv.gain.gain.setTargetAtTime(0.0, now + 0.45, 0.45);
+        }
+        else if (presetId === 'fafafa') {
+          // 125 BPM Sub-Funk Bass: Punchy low KS + Sub-Sine + Resonant Auto-Wah Bite
+          this.chorusWet.gain.setTargetAtTime(0.08, now, 0.05);
+          this.reverbSend.gain.setTargetAtTime(0.14, now, 0.05);
+          this.pluckKS(freq, vel, brightness, 0.991, 0.75);
+
+          // Sub-sine + Funk Auto-Wah Saw layer
+          const subOsc = this.ctx.createOscillator();
+          subOsc.type = 'sine';
+          subOsc.frequency.value = freq;
+
+          const funkOsc = this.ctx.createOscillator();
+          funkOsc.type = 'sawtooth';
+          funkOsc.frequency.value = freq;
+
+          const autoWah = this.ctx.createBiquadFilter();
+          autoWah.type = 'lowpass';
+          autoWah.Q.value = 6.5;
+          autoWah.frequency.setValueAtTime(180 + vel * 2200, now);
+          autoWah.frequency.exponentialRampToValueAtTime(140, now + 0.24);
+
+          const env = this.ctx.createGain();
+          env.gain.setValueAtTime(0.001, now);
+          env.gain.linearRampToValueAtTime(0.38 * vel, now + 0.01);
+          env.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+          subOsc.connect(env);
+          funkOsc.connect(autoWah).connect(env);
+          env.connect(this.masterGain);
+          subOsc.start(now);
+          funkOsc.start(now);
+          subOsc.stop(now + 0.45);
+          funkOsc.stop(now + 0.45);
+        }
+        else if (presetId === 'swades') {
+          // Double-Reed Shehnai with Meend (portamento glide) + Nasal Formants
+          this.chorusWet.gain.setTargetAtTime(0.1, now, 0.05);
+          this.reverbSend.gain.setTargetAtTime(0.45, now, 0.05);
+
+          const sh = this.shehnaiVoice;
+          // Meend portamento glide to target pitch
+          sh.osc1.frequency.setTargetAtTime(freq, now, 0.065);
+          sh.osc2.frequency.setTargetAtTime(freq * 1.0025, now, 0.065);
+          sh.gain.gain.cancelScheduledValues(now);
+          sh.gain.gain.setTargetAtTime(0.36 * vel, now, 0.06);
+          sh.gain.gain.setTargetAtTime(0.0, now + 0.55, 0.35);
+        }
+      }
+
+      /**
+       * Continuous Meend / Pitch Glide update while stretching in Swades or Unnale
+       */
+      updateContinuousPitch(presetId, freq) {
+        if (!this.ready) return;
+        const now = this.ctx.currentTime;
+        if (presetId === 'swades' && this.shehnaiVoice) {
+          this.shehnaiVoice.osc1.frequency.setTargetAtTime(freq, now, 0.05);
+          this.shehnaiVoice.osc2.frequency.setTargetAtTime(freq * 1.0025, now, 0.05);
+        } else if (presetId === 'unnale' && this.bowedVoice) {
+          this.bowedVoice.osc1.frequency.setTargetAtTime(freq, now, 0.04);
+          this.bowedVoice.osc2.frequency.setTargetAtTime(freq * 1.004, now, 0.04);
+        }
+      }
+    }
+
+    // ----------------------------------------------------------------------------
+    // 4. APPLICATION STATE, STRING PHYSICS & SPARK PARTICLES
+    // ----------------------------------------------------------------------------
+    const audioEngine = new AirStringsAudioEngine();
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    const scopeCanvas = document.getElementById('scopeCanvas');
+    const scopeCtx = scopeCanvas.getContext('2d');
+    const videoEl = document.getElementById('webcamVideo');
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const state = {
+      mode: 'mouse', // 'mouse' | 'camera'
+      presetId: 'hotel',
+      audioStarted: false,
+      cameraReady: false,
+      mpHands: null,
+      mpCamera: null,
+      handResults: null,
+
+      // Virtual String Geometry (normalized or screen px)
+      stringA: { x: width * 0.2, y: height * 0.5 },
+      stringB: { x: width * 0.8, y: height * 0.5 },
+      stringEnergy: 0,      // Vibration amplitude
+      stringPhase: 0,       // Standing wave phase
+      pluckRatio: 0.5,      // 0..1 where along the string it was plucked
+      currentFreq: 246.94,  // Hz
+      lastVel: 0,           // 0..1
+      lastPluckTime: 0,
+
+      // Mouse / Touch Interaction
+      pointer: {
+        down: false,
+        x: 0, y: 0,
+        prevX: 0, prevY: 0,
+        prevTime: 0,
+        draggingAnchor: null // 'A' | 'B' | null
+      },
+
+      // Camera fingertip history for flick velocity & crossing detection
+      prevFingerTips: {},
+
+      // Spark Particles
+      sparks: []
+    };
+
+    function resizeCanvas() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Keep default string nicely centered if in mouse mode
+      if (state.mode === 'mouse') {
+        state.stringA.x = Math.max(40, Math.min(width - 40, state.stringA.x || width * 0.18));
+        state.stringA.y = Math.max(90, Math.min(height - 170, state.stringA.y || height * 0.48));
+        state.stringB.x = Math.max(40, Math.min(width - 40, state.stringB.x || width * 0.82));
+        state.stringB.y = Math.max(90, Math.min(height - 170, state.stringB.y || height * 0.48));
+      }
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // ----------------------------------------------------------------------------
+    // 5. GEOMETRY, PITCH MAPPING & SPARK PHYSICS
+    // ----------------------------------------------------------------------------
+    function getStringLength() {
+      return Math.hypot(state.stringB.x - state.stringA.x, state.stringB.y - state.stringA.y);
+    }
+
+    function computePitchFromString() {
+      const preset = PRESETS[state.presetId];
+      const len = getStringLength();
+      const minLen = Math.min(width, height) * 0.16;
+      const maxLen = Math.max(width, height) * 0.82;
+      // Shorter string = higher pitch (physical string acoustics!)
+      const norm = 1 - Math.max(0, Math.min(1, (len - minLen) / (maxLen - minLen)));
+
+      const scale = preset.scaleMidi;
+      if (preset.continuousPitch) {
+        // Smooth continuous pitch (Meend / Bowed glide)
+        const minMidi = scale[0];
+        const maxMidi = scale[scale.length - 1];
+        const midiFloat = minMidi + norm * (maxMidi - minMidi);
+        return midiToFreq(midiFloat);
+      } else {
+        // Quantized musical scale
+        const idx = Math.min(scale.length - 1, Math.floor(norm * scale.length));
+        return midiToFreq(scale[idx]);
+      }
+    }
+
+    // Check if segment (p1->p2) intersects string (A->B)
+    function segmentsIntersect(p1, p2, a, b) {
+      const ccw = (u, v, w) => (w.y - u.y) * (v.x - u.x) > (v.y - u.y) * (w.x - u.x);
+      return (ccw(p1, a, b) !== ccw(p2, a, b)) && (ccw(p1, p2, a) !== ccw(p1, p2, b));
+    }
+
+    function getIntersectionRatio(p1, p2, a, b) {
+      const denom = (p1.x - p2.x) * (a.y - b.y) - (p1.y - p2.y) * (a.x - b.x);
+      if (Math.abs(denom) < 0.0001) return 0.5;
+      const u = -((p1.x - p2.x) * (p1.y - a.y) - (p1.y - p2.y) * (p1.x - a.x)) / denom;
+      return Math.max(0.05, Math.min(0.95, u));
+    }
+
+    function spawnSparks(x, y, vx, vy, velocity) {
+      const preset = PRESETS[state.presetId];
+      const count = Math.floor(14 + velocity * 34);
+      for (let i = 0; i < count; i++) {
+        const angle = Math.atan2(vy, vx) + (Math.random() - 0.5) * 2.2;
+        const speed = (1.5 + Math.random() * 6.5) * (0.5 + velocity * 1.4);
+        state.sparks.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - Math.random() * 1.8,
+          life: 1.0,
+          decay: 0.018 + Math.random() * 0.028,
+          size: 1.4 + Math.random() * 2.8 * velocity,
+          color: Math.random() > 0.4 ? preset.colors.sparkA : preset.colors.sparkB
+        });
+      }
+    }
+
+    function triggerPluckAt(ratio, speedPxPerSec, dirX, dirY) {
+      const now = performance.now();
+      if (now - state.lastPluckTime < 65) return; // debounce rapid jitter
+      state.lastPluckTime = now;
+
+      const velocity = Math.max(0.2, Math.min(1.0, speedPxPerSec / 1400));
+      state.pluckRatio = ratio;
+      state.stringEnergy = Math.min(48, 12 + velocity * 34);
+      state.stringPhase = 0;
+      state.lastVel = velocity;
+      state.currentFreq = computePitchFromString();
+
+      // Trigger Web Audio DSP
+      audioEngine.triggerNote(state.presetId, state.currentFreq, velocity);
+
+      // Spawn sparks at pluck point on string
+      const px = state.stringA.x + (state.stringB.x - state.stringA.x) * ratio;
+      const py = state.stringA.y + (state.stringB.y - state.stringA.y) * ratio;
+      spawnSparks(px, py, dirX, dirY, velocity);
+
+      // Update HUD
+      updateHudTelemetry(state.currentFreq, velocity);
+    }
+
+    // ----------------------------------------------------------------------------
+    // 6. MOUSE & TOUCH INTERACTION (SEAMLESS FALLBACK)
+    // ----------------------------------------------------------------------------
+    function getPointerPos(e) {
+      if (e.touches && e.touches.length > 0) {
+        return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }
+      return { x: e.clientX, y: e.clientY };
+    }
+
+    function onPointerDown(e) {
+      if (state.mode !== 'mouse' || !state.audioStarted) return;
+      const pos = getPointerPos(e);
+      const distA = Math.hypot(pos.x - state.stringA.x, pos.y - state.stringA.y);
+      const distB = Math.hypot(pos.x - state.stringB.x, pos.y - state.stringB.y);
+
+      state.pointer.down = true;
+      state.pointer.x = pos.x;
+      state.pointer.y = pos.y;
+      state.pointer.prevX = pos.x;
+      state.pointer.prevY = pos.y;
+      state.pointer.prevTime = performance.now();
+
+      if (distA < 34) {
+        state.pointer.draggingAnchor = 'A';
+      } else if (distB < 34) {
+        state.pointer.draggingAnchor = 'B';
+      } else {
+        state.pointer.draggingAnchor = null;
+      }
+    }
+
+    function onPointerMove(e) {
+      if (state.mode !== 'mouse' || !state.audioStarted) return;
+      const pos = getPointerPos(e);
+      const now = performance.now();
+      const dt = Math.max(0.008, (now - state.pointer.prevTime) / 1000);
+      const dx = pos.x - state.pointer.prevX;
+      const dy = pos.y - state.pointer.prevY;
+      const speed = Math.hypot(dx, dy) / dt;
+
+      if (state.pointer.down && state.pointer.draggingAnchor) {
+        const clampedX = Math.max(30, Math.min(width - 30, pos.x));
+        const clampedY = Math.max(80, Math.min(height - 160, pos.y));
+        if (state.pointer.draggingAnchor === 'A') {
+          state.stringA.x = clampedX;
+          state.stringA.y = clampedY;
+        } else {
+          state.stringB.x = clampedX;
+          state.stringB.y = clampedY;
+        }
+        state.currentFreq = computePitchFromString();
+        audioEngine.updateContinuousPitch(state.presetId, state.currentFreq);
+        updateHudTelemetry(state.currentFreq, state.lastVel);
+      } else {
+        // Check if cursor flicked across the string (works on hover-flick or touch-drag!)
+        if (segmentsIntersect(
+          { x: state.pointer.prevX, y: state.pointer.prevY },
+          pos,
+          state.stringA,
+          state.stringB
+        )) {
+          const ratio = getIntersectionRatio(
+            { x: state.pointer.prevX, y: state.pointer.prevY },
+            pos,
+            state.stringA,
+            state.stringB
+          );
+          triggerPluckAt(ratio, Math.max(350, speed), dx, dy);
+        }
+      }
+
+      state.pointer.prevX = pos.x;
+      state.pointer.prevY = pos.y;
+      state.pointer.prevTime = now;
+    }
+
+    function onPointerUp() {
+      state.pointer.down = false;
+      state.pointer.draggingAnchor = null;
+    }
+
+    canvas.addEventListener('mousedown', onPointerDown);
+    canvas.addEventListener('mousemove', onPointerMove);
+    window.addEventListener('mouseup', onPointerUp);
+    canvas.addEventListener('touchstart', onPointerDown, { passive: false });
+    canvas.addEventListener('touchmove', (e) => { e.preventDefault(); onPointerMove(e); }, { passive: false });
+    window.addEventListener('touchend', onPointerUp);
+
+    // ----------------------------------------------------------------------------
+    // 7. GOOGLE MEDIAPIPE HANDS (VISION MODE)
+    // ----------------------------------------------------------------------------
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],[0,17]
+    ];
+
+    async function startCameraMode() {
+      if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+        showToast('MediaPipe CDN unavailable — staying in Mouse/Touch mode', '#f43f5e');
+        setMode('mouse');
+        return;
+      }
+
+      showToast('Initializing MediaPipe Hands & Webcam...', '#f59e0b');
+      try {
+        if (!state.mpHands) {
+          state.mpHands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+          });
+          state.mpHands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.6
+          });
+          state.mpHands.onResults((results) => {
+            state.handResults = results;
+            processHandGestures(results);
+          });
+        }
+
+        if (!state.mpCamera) {
+          state.mpCamera = new Camera(videoEl, {
+            onFrame: async () => {
+              if (state.mode === 'camera' && state.mpHands) {
+                await state.mpHands.send({ image: videoEl });
+              }
+            },
+            width: 640,
+            height: 480
+          });
+        }
+
+        await state.mpCamera.start();
+        state.cameraReady = true;
+        setMode('camera');
+        showToast('Camera active! Pinch both hands to stretch the string', '#10b981');
+      } catch (err) {
+        console.error('Camera error:', err);
+        showToast('Webcam access denied or unavailable — using Mouse/Touch mode', '#f43f5e');
+        setMode('mouse');
+      }
+    }
+
+    function processHandGestures(results) {
+      if (!results || !results.multiHandLandmarks || state.mode !== 'camera') return;
+      const hands = results.multiHandLandmarks;
+      const now = performance.now();
+
+      const pinchPoints = [];
+
+      hands.forEach((lm, handIdx) => {
+        // Mirrored coordinates for natural webcam feel
+        const thumb = { x: (1 - lm[4].x) * width, y: lm[4].y * height };
+        const index = { x: (1 - lm[8].x) * width, y: lm[8].y * height };
+        const middle = { x: (1 - lm[12].x) * width, y: lm[12].y * height };
+
+        const pinchDist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+        const isPinching = pinchDist < Math.min(width, height) * 0.085;
+
+        if (isPinching) {
+          pinchPoints.push({
+            x: (thumb.x + index.x) * 0.5,
+            y: (thumb.y + index.y) * 0.5
+          });
+        }
+
+        // Track fingertip (index & middle) crossing the string to pluck
+        const tip = isPinching ? middle : index;
+        const prev = state.prevFingerTips[handIdx];
+        if (prev) {
+          const dt = Math.max(0.01, (now - prev.t) / 1000);
+          const dx = tip.x - prev.x;
+          const dy = tip.y - prev.y;
+          const speed = Math.hypot(dx, dy) / dt;
+
+          if (speed > 260 && segmentsIntersect(prev, tip, state.stringA, state.stringB)) {
+            const ratio = getIntersectionRatio(prev, tip, state.stringA, state.stringB);
+            triggerPluckAt(ratio, speed, dx, dy);
+          }
+        }
+        state.prevFingerTips[handIdx] = { x: tip.x, y: tip.y, t: now };
+      });
+
+      // Two-hand pinch stretches the glowing string dynamically in mid-air
+      if (pinchPoints.length === 2) {
+        const lerp = 0.35;
+        state.stringA.x += (pinchPoints[0].x - state.stringA.x) * lerp;
+        state.stringA.y += (pinchPoints[0].y - state.stringA.y) * lerp;
+        state.stringB.x += (pinchPoints[1].x - state.stringB.x) * lerp;
+        state.stringB.y += (pinchPoints[1].y - state.stringB.y) * lerp;
+
+        state.currentFreq = computePitchFromString();
+        audioEngine.updateContinuousPitch(state.presetId, state.currentFreq);
+        updateHudTelemetry(state.currentFreq, state.lastVel);
+      }
+    }
+
+    // ----------------------------------------------------------------------------
+    // 8. CANVAS 2D RENDERING LOOP (STAGE, WEBCAM, HANDS, STRING, SPARKS, SCOPE)
+    // ----------------------------------------------------------------------------
+    function render() {
+      requestAnimationFrame(render);
+
+      const preset = PRESETS[state.presetId];
+
+      // 1. Dark Studio Background
+      ctx.fillStyle = '#07090f';
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle ambient radial glow matching active preset
+      const midX = (state.stringA.x + state.stringB.x) * 0.5;
+      const midY = (state.stringA.y + state.stringB.y) * 0.5;
+      const bgGrad = ctx.createRadialGradient(midX, midY, 10, midX, midY, Math.max(width, height) * 0.55);
+      bgGrad.addColorStop(0, preset.colors.stringGlow + '1c');
+      bgGrad.addColorStop(1, 'rgba(7,9,15,0)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // 2. Mirrored Dimmed Webcam Feed (Camera Mode)
+      if (state.mode === 'camera' && state.cameraReady && videoEl.readyState >= 2) {
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+        // Cover-fit video
+        const vRatio = videoEl.videoWidth / (videoEl.videoHeight || 1);
+        const cRatio = width / height;
+        let dw = width, dh = height, dx = 0, dy = 0;
+        if (cRatio > vRatio) {
+          dh = width / vRatio;
+          dy = (height - dh) * 0.5;
+        } else {
+          dw = height * vRatio;
+          dx = (width - dw) * 0.5;
+        }
+        ctx.drawImage(videoEl, dx, dy, dw, dh);
+        ctx.restore();
+      }
+
+      // 3. Draw MediaPipe Hand Skeletons & Pinch Reticles
+      if (state.mode === 'camera' && state.handResults && state.handResults.multiHandLandmarks) {
+        drawHandSkeletons(state.handResults.multiHandLandmarks, preset.colors.hand);
+      }
+
+      // 4. Update & Draw Glowing Standing-Wave String
+      state.stringEnergy *= 0.945;
+      if (state.stringEnergy < 0.05) state.stringEnergy = 0;
+      state.stringPhase += 0.55 + (state.currentFreq / 600) * 0.35;
+
+      drawGlowingString(preset);
+
+      // 5. Update & Draw Additive Spark Particles
+      drawSparks();
+
+      // 6. Mini Real-Time Oscilloscope
+      drawOscilloscope(preset.colors.accent);
+    }
+
+    function drawHandSkeletons(hands, color) {
+      ctx.save();
+      hands.forEach((lm) => {
+        // Translucent glowing bones
+        ctx.strokeStyle = color + '66';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        HAND_CONNECTIONS.forEach(([a, b]) => {
+          const ax = (1 - lm[a].x) * width;
+          const ay = lm[a].y * height;
+          const bx = (1 - lm[b].x) * width;
+          const by = lm[b].y * height;
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+        });
+        ctx.stroke();
+
+        // Landmarks
+        ctx.fillStyle = color;
+        lm.forEach((pt, idx) => {
+          const x = (1 - pt.x) * width;
+          const y = pt.y * height;
+          const r = (idx === 4 || idx === 8) ? 5 : 2.5;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        });
+
+        // Pinch-ring reticle between thumb (4) and index (8)
+        const tx = (1 - lm[4].x) * width, ty = lm[4].y * height;
+        const ix = (1 - lm[8].x) * width, iy = lm[8].y * height;
+        const dist = Math.hypot(tx - ix, ty - iy);
+        const mx = (tx + ix) * 0.5, my = (ty + iy) * 0.5;
+        const isPinch = dist < Math.min(width, height) * 0.085;
+
+        ctx.strokeStyle = isPinch ? '#ffffff' : color + '99';
+        ctx.lineWidth = isPinch ? 2.5 : 1.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, isPinch ? 14 : Math.min(28, dist * 0.5), 0, Math.PI * 2);
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    function drawGlowingString(preset) {
+      const ax = state.stringA.x, ay = state.stringA.y;
+      const bx = state.stringB.x, by = state.stringB.y;
+      const dx = bx - ax, dy = by - ay;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len; // Normal vector
+
+      const segments = 64;
+      const points = [];
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        // Standing wave harmonics (1st + 2nd + 3rd harmonic weighted by pluck position)
+        const wave =
+          Math.sin(Math.PI * t) * Math.sin(state.stringPhase) +
+          0.35 * Math.sin(2 * Math.PI * t) * Math.sin(state.stringPhase * 2.05) +
+          0.15 * Math.sin(3 * Math.PI * t) * Math.sin(state.stringPhase * 3.1);
+        const disp = wave * state.stringEnergy;
+        points.push({
+          x: ax + dx * t + nx * disp,
+          y: ay + dy * t + ny * disp
+        });
+      }
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Outer bloom layer
+      ctx.shadowColor = preset.colors.stringGlow;
+      ctx.shadowBlur = 22 + state.stringEnergy * 0.8;
+      ctx.strokeStyle = preset.colors.stringGlow;
+      ctx.lineWidth = 4.5 + state.stringEnergy * 0.08;
+      ctx.beginPath();
+      points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.stroke();
+
+      // Inner bright core
+      ctx.shadowBlur = 6;
+      ctx.strokeStyle = preset.colors.stringCore;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+      ctx.stroke();
+
+      // Subtle fret/harmonic markers along string
+      ctx.shadowBlur = 0;
+      const frets = [0.25, 0.5, 0.75];
+      frets.forEach(f => {
+        const fx = ax + dx * f;
+        const fy = ay + dy * f;
+        ctx.fillStyle = preset.colors.stringCore + '88';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Glowing Endpoint Anchors
+      [state.stringA, state.stringB].forEach((pt) => {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 14, 0, Math.PI * 2);
+        ctx.fillStyle = preset.colors.stringGlow + '28';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = preset.colors.stringGlow;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      });
+
+      ctx.restore();
+    }
+
+    function drawSparks() {
+      if (state.sparks.length === 0) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (let i = state.sparks.length - 1; i >= 0; i--) {
+        const s = state.sparks[i];
+        s.x += s.vx;
+        s.y += s.vy;
+        s.vy += 0.14; // gravity
+        s.vx *= 0.97; // air drag
+        s.vy *= 0.97;
+        s.life -= s.decay;
+
+        if (s.life <= 0) {
+          state.sparks.splice(i, 1);
+          continue;
+        }
+
+        ctx.globalAlpha = Math.max(0, s.life);
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.size;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(s.x - s.vx * 2.2, s.y - s.vy * 2.2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawOscilloscope(color) {
+      const w = scopeCanvas.width;
+      const h = scopeCanvas.height;
+      scopeCtx.clearRect(0, 0, w, h);
+
+      if (!audioEngine.ready || !audioEngine.analyser) {
+        scopeCtx.strokeStyle = 'rgba(255,255,255,0.18)';
+        scopeCtx.beginPath();
+        scopeCtx.moveTo(0, h / 2);
+        scopeCtx.lineTo(w, h / 2);
+        scopeCtx.stroke();
+        return;
+      }
+
+      const bufLen = audioEngine.analyser.fftSize;
+      const data = new Uint8Array(bufLen);
+      audioEngine.analyser.getByteTimeDomainData(data);
+
+      scopeCtx.strokeStyle = color;
+      scopeCtx.lineWidth = 1.6;
+      scopeCtx.beginPath();
+      const slice = w / bufLen;
+      for (let i = 0; i < bufLen; i++) {
+        const v = data[i] / 128.0;
+        const y = (v * h) / 2;
+        if (i === 0) scopeCtx.moveTo(0, y);
+        else scopeCtx.lineTo(i * slice, y);
+      }
+      scopeCtx.stroke();
+    }
+
+    // ----------------------------------------------------------------------------
+    // 9. UI CONTROLS, PRESET SWITCHING & TOASTS
+    // ----------------------------------------------------------------------------
+    let toastTimeout = null;
+    function showToast(msg, dotColor = '#f59e0b') {
+      const el = document.getElementById('toast');
+      document.getElementById('toastMsg').textContent = msg;
+      document.getElementById('toastDot').style.backgroundColor = dotColor;
+      el.classList.remove('opacity-0', '-translate-y-2');
+      el.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        el.classList.add('opacity-0', '-translate-y-2');
+        el.classList.remove('opacity-100', 'translate-y-0');
+      }, 3200);
+    }
+
+    function updateHudTelemetry(freq, velocity) {
+      document.getElementById('hudNote').textContent = freqToNoteName(freq);
+      document.getElementById('hudFreq').textContent = `${freq.toFixed(1)} Hz`;
+      const pct = Math.round(velocity * 100);
+      document.getElementById('hudVelText').textContent = `${pct}%`;
+      const bar = document.getElementById('hudVelBar');
+      bar.style.width = `${pct}%`;
+      bar.style.backgroundColor = PRESETS[state.presetId].colors.accent;
+    }
+
+    function selectPreset(presetId) {
+      if (!PRESETS[presetId]) return;
+      state.presetId = presetId;
+      const preset = PRESETS[presetId];
+
+      // Update CSS accent token
+      document.documentElement.style.setProperty('--accent', preset.colors.accent);
+      document.getElementById('dspBadge').textContent = preset.dspBadge;
+
+      // Highlight active preset card
+      document.querySelectorAll('.preset-card').forEach(card => {
+        card.classList.toggle('active', card.dataset.preset === presetId);
+      });
+
+      // Context-sensitive toggles
+      const btnGroove = document.getElementById('btnGroove');
+      const btnDrone = document.getElementById('btnDrone');
+      btnGroove.classList.toggle('hidden', presetId !== 'fafafa');
+      btnDrone.classList.toggle('hidden', presetId !== 'swades');
+
+      // Stop groove/drone when leaving their presets for clean mix
+      if (presetId !== 'fafafa' && audioEngine.grooveActive) {
+        audioEngine.setGroove(false);
+        updateGrooveUI(false);
+      }
+      if (presetId !== 'swades' && audioEngine.droneActive) {
+        audioEngine.setDrone(false);
+        updateDroneUI(false);
+      }
+
+      state.currentFreq = computePitchFromString();
+      updateHudTelemetry(state.currentFreq, state.lastVel);
+      showToast(`Preset: ${preset.name} (${preset.subtitle})`, preset.colors.accent);
+    }
+
+    function setMode(mode) {
+      state.mode = mode;
+      const btnCam = document.getElementById('btnModeCamera');
+      const btnMouse = document.getElementById('btnModeMouse');
+      const hint = document.getElementById('hintText');
+
+      if (mode === 'camera') {
+        btnCam.className = 'px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all bg-white/15 text-white shadow-sm';
+        btnMouse.className = 'px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all text-slate-300 hover:text-white hover:bg-white/5';
+        hint.textContent = 'Pinch thumb + index on both hands to stretch string • Flick across to pluck';
+      } else {
+        btnMouse.className = 'px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all bg-white/15 text-white shadow-sm';
+        btnCam.className = 'px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all text-slate-300 hover:text-white hover:bg-white/5';
+        hint.textContent = 'Drag glowing anchors to stretch pitch • Flick cursor rapidly across the string to pluck';
+      }
+    }
+
+    function updateGrooveUI(active) {
+      const led = document.getElementById('grooveLed');
+      led.className = active
+        ? 'w-2 h-2 rounded-full bg-lime-400 shadow-[0_0_8px_#a3e635]'
+        : 'w-2 h-2 rounded-full bg-slate-500';
+    }
+
+    function updateDroneUI(active) {
+      const led = document.getElementById('droneLed');
+      led.className = active
+        ? 'w-2 h-2 rounded-full bg-orange-400 shadow-[0_0_8px_#fb923c]'
+        : 'w-2 h-2 rounded-full bg-slate-500';
+    }
+
+    async function bootExperience(startWithCam) {
+      try {
+        await audioEngine.init();
+        state.audioStarted = true;
+
+        const dot = document.getElementById('audioDot');
+        dot.classList.remove('bg-slate-500');
+        dot.classList.add('bg-emerald-400', 'audio-pulse');
+
+        const overlay = document.getElementById('onboardingOverlay');
+        overlay.classList.add('opacity-0', 'pointer-events-none');
+        setTimeout(() => overlay.remove(), 500);
+
+        selectPreset('hotel');
+
+        if (startWithCam) {
+          await startCameraMode();
+        } else {
+          setMode('mouse');
+          // Demo welcome pluck so user hears pure Karplus-Strong immediately
+          setTimeout(() => triggerPluckAt(0.5, 950, 0, -12), 180);
+        }
+      } catch (err) {
+        console.error('Audio Init Error:', err);
+        showToast('Could not initialize Web Audio Engine', '#f43f5e');
+      }
+    }
+
+    // Event Listeners
+    document.getElementById('startCameraBtn').addEventListener('click', () => bootExperience(true));
+    document.getElementById('startMouseBtn').addEventListener('click', () => bootExperience(false));
+
+    document.getElementById('btnModeCamera').addEventListener('click', () => {
+      if (!state.audioStarted) return;
+      startCameraMode();
+    });
+    document.getElementById('btnModeMouse').addEventListener('click', () => {
+      setMode('mouse');
+      showToast('Switched to Mouse / Touch mode', '#38bdf8');
+    });
+
+    document.querySelectorAll('.preset-card').forEach(btn => {
+      btn.addEventListener('click', () => selectPreset(btn.dataset.preset));
+    });
+
+    document.getElementById('btnGroove').addEventListener('click', () => {
+      const next = !audioEngine.grooveActive;
+      audioEngine.setGroove(next);
+      updateGrooveUI(next);
+      showToast(next ? '125 BPM Sub-Funk Groove ON' : '125 BPM Groove OFF', '#84cc16');
+    });
+
+    document.getElementById('btnDrone').addEventListener('click', () => {
+      const next = !audioEngine.droneActive;
+      audioEngine.setDrone(next);
+      updateDroneUI(next);
+      showToast(next ? 'C♯–G♯ Sa–Pa Tanpura Drone ON' : 'Tanpura Drone OFF', '#ea580c');
+    });
+
+    document.getElementById('btnQuickPluck').addEventListener('click', () => {
+      if (!state.audioStarted) return;
+      triggerPluckAt(0.5, 1100, 0, -16);
+    });
+
+    // Help Modal
+    const helpModal = document.getElementById('helpModal');
+    document.getElementById('btnHelp').addEventListener('click', () => {
+      helpModal.classList.remove('hidden');
+      helpModal.classList.add('flex');
+    });
+    document.getElementById('closeHelpBtn').addEventListener('click', () => {
+      helpModal.classList.add('hidden');
+      helpModal.classList.remove('flex');
+    });
+    helpModal.addEventListener('click', (e) => {
+      if (e.target === helpModal) {
+        helpModal.classList.add('hidden');
+        helpModal.classList.remove('flex');
+      }
+    });
+
+    // Start Animation Loop on Window Load
+    window.onload = function () {
+      resizeCanvas();
+      render();
+    };
+  </script>
+</body>
+</html>
